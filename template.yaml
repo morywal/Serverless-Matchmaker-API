@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Phase 1 Serverless Multiplayer Matchmaking & Leaderboard API.
+  Serverless Multiplayer Matchmaking & Leaderboard API (Phase 2: SQS matchmaking queue and Elo match results).
 
 Globals:
   Function:
@@ -78,6 +78,81 @@ Resources:
             Path: /leaderboard
             Method: GET
 
+  MatchmakingDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600 # 14 days, the SQS maximum, to leave time to inspect failures
+
+  MatchmakingQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 180 # 6x the 30s MatchmakerWorkerFunction timeout
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt MatchmakingDLQ.Arn
+        maxReceiveCount: 3
+
+  JoinQueueFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.join_queue.lambda_handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref MatchmakerTable
+          QUEUE_URL: !Ref MatchmakingQueue
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref MatchmakerTable
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt MatchmakingQueue.QueueName
+      Events:
+        JoinQueue:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MatchmakerHttpApi
+            Path: /queue/join
+            Method: POST
+
+  MatchmakerWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.matchmaker_worker.lambda_handler
+      Timeout: 30
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref MatchmakerTable
+          MATCH_SIZE: "4" # 2v2 for easy testing
+          MMR_TOLERANCE: "150"
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref MatchmakerTable
+      Events:
+        MatchmakingTickets:
+          Type: SQS # SAM adds the receive/delete/get-attributes permissions for this queue only
+          Properties:
+            Queue: !GetAtt MatchmakingQueue.Arn
+            BatchSize: 10
+            MaximumBatchingWindowInSeconds: 5
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+
+  SubmitMatchResultFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.submit_match_result.lambda_handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref MatchmakerTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MatchmakerTable
+      Events:
+        SubmitMatchResult:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref MatchmakerHttpApi
+            Path: /matches/{matchId}/result
+            Method: POST
+
 Outputs:
   HttpApiUrl:
     Description: Base URL of the HTTP API
@@ -89,3 +164,13 @@ Outputs:
     Value: !Ref MatchmakerTable
     Export:
       Name: !Sub "${AWS::StackName}-MatchmakerTableName"
+  MatchmakingQueueUrl:
+    Description: URL of the matchmaking ticket queue
+    Value: !Ref MatchmakingQueue
+    Export:
+      Name: !Sub "${AWS::StackName}-MatchmakingQueueUrl"
+  MatchmakingDLQUrl:
+    Description: URL of the matchmaking dead-letter queue
+    Value: !Ref MatchmakingDLQ
+    Export:
+      Name: !Sub "${AWS::StackName}-MatchmakingDLQUrl"

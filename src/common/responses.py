@@ -30,8 +30,20 @@ def created(body: Any) -> dict:
     return build_response(201, body)
 
 
+def accepted(body: Any) -> dict:
+    return build_response(202, body)
+
+
 def bad_request(message: str) -> dict:
     return build_response(400, {"error": message})
+
+
+def not_found(message: str) -> dict:
+    return build_response(404, {"error": message})
+
+
+def conflict(message: str) -> dict:
+    return build_response(409, {"error": message})
 
 
 def server_error(message: str = "Internal server error") -> dict:
